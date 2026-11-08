@@ -24849,6 +24849,12 @@ pub struct AlarmDefinition {
     ///
     /// Field 2: `observed_states`
     pub observed_states: ::buffa::alloc::vec::Vec<::buffa::EnumValue<AlarmState>>,
+    /// Subset requiring an interactive numeric code; empty means no user input.
+    ///
+    /// Field 3: `code_required_operations`
+    pub code_required_operations: ::buffa::alloc::vec::Vec<
+        ::buffa::EnumValue<AlarmOperation>,
+    >,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -24857,6 +24863,7 @@ impl ::core::fmt::Debug for AlarmDefinition {
         f.debug_struct("AlarmDefinition")
             .field("operations", &self.operations)
             .field("observed_states", &self.observed_states)
+            .field("code_required_operations", &self.code_required_operations)
             .finish()
     }
 }
@@ -24903,6 +24910,14 @@ impl ::buffa::Message for AlarmDefinition {
                 .sum::<u64>();
             size += 1u64 + ::buffa::encoding::varint_len(payload) as u64 + payload;
         }
+        if !self.code_required_operations.is_empty() {
+            let payload: u64 = self
+                .code_required_operations
+                .iter()
+                .map(|v| ::buffa::types::int32_encoded_len(v.to_i32()) as u64)
+                .sum::<u64>();
+            size += 1u64 + ::buffa::encoding::varint_len(payload) as u64 + payload;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -24932,6 +24947,17 @@ impl ::buffa::Message for AlarmDefinition {
                 .sum::<u64>();
             ::buffa::types::put_len_delimited_header(2u32, payload, buf);
             for v in &self.observed_states {
+                ::buffa::types::encode_int32(v.to_i32(), buf);
+            }
+        }
+        if !self.code_required_operations.is_empty() {
+            let payload: u64 = self
+                .code_required_operations
+                .iter()
+                .map(|v| ::buffa::types::int32_encoded_len(v.to_i32()) as u64)
+                .sum::<u64>();
+            ::buffa::types::put_len_delimited_header(3u32, payload, buf);
+            for v in &self.code_required_operations {
                 ::buffa::types::encode_int32(v.to_i32(), buf);
             }
         }
@@ -25024,6 +25050,44 @@ impl ::buffa::Message for AlarmDefinition {
                     );
                 }
             }
+            3u32 => {
+                if tag.wire_type() == ::buffa::encoding::WireType::LengthDelimited {
+                    let len = ::buffa::encoding::decode_varint(buf)?;
+                    let len = usize::try_from(len)
+                        .map_err(|_| ::buffa::DecodeError::MessageTooLarge)?;
+                    if buf.remaining() < len {
+                        return ::core::result::Result::Err(
+                            ::buffa::DecodeError::UnexpectedEof,
+                        );
+                    }
+                    self.code_required_operations.reserve(len);
+                    let mut limited = buf.take(len);
+                    while limited.has_remaining() {
+                        self.code_required_operations
+                            .push(
+                                ::buffa::EnumValue::from(
+                                    ::buffa::types::decode_int32_packed(&mut limited)?,
+                                ),
+                            );
+                    }
+                    let leftover = limited.remaining();
+                    if leftover > 0 {
+                        limited.advance(leftover);
+                    }
+                } else if tag.wire_type() == ::buffa::encoding::WireType::Varint {
+                    self.code_required_operations
+                        .push(
+                            ::buffa::EnumValue::from(::buffa::types::decode_int32(buf)?),
+                        );
+                } else {
+                    return ::core::result::Result::Err(
+                        ::buffa::encoding::wire_type_mismatch(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        ),
+                    );
+                }
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -25034,6 +25098,7 @@ impl ::buffa::Message for AlarmDefinition {
     fn clear(&mut self) {
         self.operations.clear();
         self.observed_states.clear();
+        self.code_required_operations.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -39316,6 +39381,12 @@ pub struct ExecuteCapabilityRequest {
     ///
     /// Field 6: `etag`
     pub etag: ::buffa::alloc::string::String,
+    /// Numeric alarm credential for this admission only (1..32 ASCII digits).
+    /// Detached before fingerprinting; never persisted, returned, logged or replayed.
+    /// Allowed only for an operation declared in code_required_operations.
+    ///
+    /// Field 15: `ephemeral_alarm_code`
+    pub ephemeral_alarm_code: ::buffa::alloc::vec::Vec<u8>,
     /// Required physical-intent deadline; enforced again at the point of effect.
     ///
     /// Field 5: `expire_time`
@@ -39335,6 +39406,7 @@ impl ::core::fmt::Debug for ExecuteCapabilityRequest {
             .field("name", &self.name)
             .field("request_id", &self.request_id)
             .field("etag", &self.etag)
+            .field("ephemeral_alarm_code", &self.ephemeral_alarm_code)
             .field("expire_time", &self.expire_time)
             .field("command", &self.command)
             .finish()
@@ -39470,6 +39542,12 @@ impl ::buffa::Message for ExecuteCapabilityRequest {
         if !self.etag.is_empty() {
             size += 1u64 + ::buffa::types::string_encoded_len(&self.etag) as u64;
         }
+        if !self.ephemeral_alarm_code.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::bytes_encoded_len(&self.ephemeral_alarm_code)
+                        as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -39582,6 +39660,13 @@ impl ::buffa::Message for ExecuteCapabilityRequest {
         }
         if !self.etag.is_empty() {
             ::buffa::types::put_string_field(6u32, &self.etag, buf);
+        }
+        if !self.ephemeral_alarm_code.is_empty() {
+            ::buffa::types::put_shared_bytes_field(
+                15u32,
+                &self.ephemeral_alarm_code,
+                buf,
+            );
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -39848,6 +39933,13 @@ impl ::buffa::Message for ExecuteCapabilityRequest {
                 )?;
                 ::buffa::types::merge_string(&mut self.etag, buf)?;
             }
+            15u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_bytes(&mut self.ephemeral_alarm_code, buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -39861,6 +39953,7 @@ impl ::buffa::Message for ExecuteCapabilityRequest {
         self.request_id.clear();
         self.expire_time = ::buffa::MessageField::none();
         self.etag.clear();
+        self.ephemeral_alarm_code.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -41321,6 +41414,8 @@ pub enum CommandOutcome {
     COMMAND_OUTCOME_CONFIRMED = 1i32,
     /// This source can promise an acknowledgement only; no confirmation invented.
     COMMAND_OUTCOME_ACKNOWLEDGED_UNVERIFIED = 2i32,
+    /// Dispatch finished without a device acknowledgement. Live state is separate.
+    COMMAND_OUTCOME_SENT_UNVERIFIED = 3i32,
 }
 impl CommandOutcome {
     ///Idiomatic alias for [`Self::COMMAND_OUTCOME_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -41332,6 +41427,9 @@ impl CommandOutcome {
     ///Idiomatic alias for [`Self::COMMAND_OUTCOME_ACKNOWLEDGED_UNVERIFIED`]; `Debug` prints the variant name.
     #[allow(non_upper_case_globals)]
     pub const AcknowledgedUnverified: Self = Self::COMMAND_OUTCOME_ACKNOWLEDGED_UNVERIFIED;
+    ///Idiomatic alias for [`Self::COMMAND_OUTCOME_SENT_UNVERIFIED`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const SentUnverified: Self = Self::COMMAND_OUTCOME_SENT_UNVERIFIED;
 }
 impl ::core::default::Default for CommandOutcome {
     fn default() -> Self {
@@ -41348,6 +41446,7 @@ impl ::buffa::Enumeration for CommandOutcome {
                     Self::COMMAND_OUTCOME_ACKNOWLEDGED_UNVERIFIED,
                 )
             }
+            3i32 => ::core::option::Option::Some(Self::COMMAND_OUTCOME_SENT_UNVERIFIED),
             _ => ::core::option::Option::None,
         }
     }
@@ -41361,6 +41460,7 @@ impl ::buffa::Enumeration for CommandOutcome {
             Self::COMMAND_OUTCOME_ACKNOWLEDGED_UNVERIFIED => {
                 "COMMAND_OUTCOME_ACKNOWLEDGED_UNVERIFIED"
             }
+            Self::COMMAND_OUTCOME_SENT_UNVERIFIED => "COMMAND_OUTCOME_SENT_UNVERIFIED",
         }
     }
     fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
@@ -41376,6 +41476,9 @@ impl ::buffa::Enumeration for CommandOutcome {
                     Self::COMMAND_OUTCOME_ACKNOWLEDGED_UNVERIFIED,
                 )
             }
+            "COMMAND_OUTCOME_SENT_UNVERIFIED" => {
+                ::core::option::Option::Some(Self::COMMAND_OUTCOME_SENT_UNVERIFIED)
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -41384,6 +41487,7 @@ impl ::buffa::Enumeration for CommandOutcome {
             Self::COMMAND_OUTCOME_UNSPECIFIED,
             Self::COMMAND_OUTCOME_CONFIRMED,
             Self::COMMAND_OUTCOME_ACKNOWLEDGED_UNVERIFIED,
+            Self::COMMAND_OUTCOME_SENT_UNVERIFIED,
         ]
     }
 }
@@ -150567,6 +150671,13 @@ pub mod __buffa {
                 'a,
                 ::buffa::EnumValue<super::super::AlarmState>,
             >,
+            /// Subset requiring an interactive numeric code; empty means no user input.
+            ///
+            /// Field 3: `code_required_operations`
+            pub code_required_operations: ::buffa::RepeatedView<
+                'a,
+                ::buffa::EnumValue<super::super::AlarmOperation>,
+            >,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for AlarmDefinitionView<'a> {
@@ -150671,6 +150782,39 @@ pub mod __buffa {
                             );
                         }
                     }
+                    3u32 => {
+                        if tag.wire_type()
+                            == ::buffa::encoding::WireType::LengthDelimited
+                        {
+                            let payload = ::buffa::types::borrow_bytes(&mut cur)?;
+                            view.code_required_operations
+                                .reserve(::buffa::encoding::count_varints(payload));
+                            let mut pcur: &[u8] = payload;
+                            while !pcur.is_empty() {
+                                view.code_required_operations
+                                    .push(
+                                        ::buffa::EnumValue::from(
+                                            ::buffa::types::decode_int32_packed(&mut pcur)?,
+                                        ),
+                                    );
+                            }
+                        } else if tag.wire_type() == ::buffa::encoding::WireType::Varint
+                        {
+                            view.code_required_operations
+                                .push(
+                                    ::buffa::EnumValue::from(
+                                        ::buffa::types::decode_int32(&mut cur)?,
+                                    ),
+                                );
+                        } else {
+                            return Err(
+                                ::buffa::encoding::wire_type_mismatch(
+                                    tag,
+                                    ::buffa::encoding::WireType::LengthDelimited,
+                                ),
+                            );
+                        }
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -150702,6 +150846,7 @@ pub mod __buffa {
                 ::core::result::Result::Ok(super::super::AlarmDefinition {
                     operations: self.operations.to_vec(),
                     observed_states: self.observed_states.to_vec(),
+                    code_required_operations: self.code_required_operations.to_vec(),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -150729,6 +150874,16 @@ pub mod __buffa {
                 if !self.observed_states.is_empty() {
                     let payload: u64 = self
                         .observed_states
+                        .iter()
+                        .map(|v| ::buffa::types::int32_encoded_len(v.to_i32()) as u64)
+                        .sum::<u64>();
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(payload) as u64
+                            + payload;
+                }
+                if !self.code_required_operations.is_empty() {
+                    let payload: u64 = self
+                        .code_required_operations
                         .iter()
                         .map(|v| ::buffa::types::int32_encoded_len(v.to_i32()) as u64)
                         .sum::<u64>();
@@ -150766,6 +150921,17 @@ pub mod __buffa {
                         .sum::<u64>();
                     ::buffa::types::put_len_delimited_header(2u32, payload, buf);
                     for v in &self.observed_states {
+                        ::buffa::types::encode_int32(v.to_i32(), buf);
+                    }
+                }
+                if !self.code_required_operations.is_empty() {
+                    let payload: u64 = self
+                        .code_required_operations
+                        .iter()
+                        .map(|v| ::buffa::types::int32_encoded_len(v.to_i32()) as u64)
+                        .sum::<u64>();
+                    ::buffa::types::put_len_delimited_header(3u32, payload, buf);
+                    for v in &self.code_required_operations {
                         ::buffa::types::encode_int32(v.to_i32(), buf);
                     }
                 }
@@ -150887,6 +151053,18 @@ pub mod __buffa {
                 ::buffa::EnumValue<super::super::AlarmState>,
             > {
                 &self.0.reborrow().observed_states
+            }
+            /// Subset requiring an interactive numeric code; empty means no user input.
+            ///
+            /// Field 3: `code_required_operations`
+            #[must_use]
+            pub fn code_required_operations(
+                &self,
+            ) -> &::buffa::RepeatedView<
+                '_,
+                ::buffa::EnumValue<super::super::AlarmOperation>,
+            > {
+                &self.0.reborrow().code_required_operations
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<AlarmDefinitionView<'static>>>
@@ -178873,6 +179051,12 @@ pub mod __buffa {
             ///
             /// Field 6: `etag`
             pub etag: &'a str,
+            /// Numeric alarm credential for this admission only (1..32 ASCII digits).
+            /// Detached before fingerprinting; never persisted, returned, logged or replayed.
+            /// Allowed only for an operation declared in code_required_operations.
+            ///
+            /// Field 15: `ephemeral_alarm_code`
+            pub ephemeral_alarm_code: &'a [u8],
             /// Required physical-intent deadline; enforced again at the point of effect.
             ///
             /// Field 5: `expire_time`
@@ -178942,6 +179126,15 @@ pub mod __buffa {
                             ::buffa::encoding::WireType::LengthDelimited,
                         )?;
                         view.etag = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    15u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.ephemeral_alarm_code = ::buffa::types::borrow_bytes(
+                            &mut cur,
+                        )?;
                     }
                     5u32 => {
                         ::buffa::encoding::check_wire_type(
@@ -179310,6 +179503,7 @@ pub mod __buffa {
                     name: self.name.to_string(),
                     request_id: self.request_id.to_string(),
                     etag: self.etag.to_string(),
+                    ephemeral_alarm_code: (self.ephemeral_alarm_code).to_vec(),
                     expire_time: match self.expire_time.as_option() {
                         Some(v) => {
                             ::buffa::MessageField::<
@@ -179556,6 +179750,13 @@ pub mod __buffa {
                 if !self.etag.is_empty() {
                     size += 1u64 + ::buffa::types::string_encoded_len(&self.etag) as u64;
                 }
+                if !self.ephemeral_alarm_code.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::bytes_encoded_len(
+                                &self.ephemeral_alarm_code,
+                            ) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -179688,6 +179889,13 @@ pub mod __buffa {
                 if !self.etag.is_empty() {
                     ::buffa::types::put_string_field(6u32, &self.etag, buf);
                 }
+                if !self.ephemeral_alarm_code.is_empty() {
+                    ::buffa::types::put_shared_bytes_field(
+                        15u32,
+                        &self.ephemeral_alarm_code,
+                        buf,
+                    );
+                }
                 self.__buffa_unknown_fields.write_to(buf);
             }
         }
@@ -179807,6 +180015,15 @@ pub mod __buffa {
             #[must_use]
             pub fn etag(&self) -> &'_ str {
                 self.0.reborrow().etag
+            }
+            /// Numeric alarm credential for this admission only (1..32 ASCII digits).
+            /// Detached before fingerprinting; never persisted, returned, logged or replayed.
+            /// Allowed only for an operation declared in code_required_operations.
+            ///
+            /// Field 15: `ephemeral_alarm_code`
+            #[must_use]
+            pub fn ephemeral_alarm_code(&self) -> &'_ [u8] {
+                self.0.reborrow().ephemeral_alarm_code
             }
             /// Required physical-intent deadline; enforced again at the point of effect.
             ///
