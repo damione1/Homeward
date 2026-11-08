@@ -78,3 +78,30 @@ func TestNHA211EphemeralCredentialRejectsWrongBindingAndClears(t *testing.T) {
 		t.Fatal("missing command identity admitted")
 	}
 }
+
+func TestNHA211SendCompletionPreservesEarlierACKAndConfirmation(t *testing.T) {
+	for _, confirmed := range []bool{false, true} {
+		t.Run(fmt.Sprint(confirmed), func(t *testing.T) {
+			driver := &nha025Driver{}
+			rig := nha025Setup(t, driver, nil)
+			want := actions.ActionStatus_ACTION_STATUS_ACKNOWLEDGED
+			driver.call = func(_ context.Context, command integrations.AdmittedCommand) error {
+				if err := command.Acknowledge(); err != nil {
+					return err
+				}
+				if confirmed {
+					want = actions.ActionStatus_ACTION_STATUS_CONFIRMED
+					if err := command.ConfirmProtocol(&nha025Proof{qualified: true}); err != nil {
+						return err
+					}
+				}
+				return command.SentUnverified()
+			}
+			response, err := rig.service.Dispatch(context.Background(), nha022Actor(t), rig.request)
+			if err != nil || response.Status == actions.ActionStatus_ACTION_STATUS_INDETERMINATE {
+				t.Fatal("send degraded prior proof", response, err)
+			}
+			nha025Status(t, rig.host, nha025ID(t, rig.request), want)
+		})
+	}
+}

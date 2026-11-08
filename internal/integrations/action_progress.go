@@ -419,6 +419,10 @@ func (t *actionTracker) sent(e *actionEntry) error {
 	if !e.entered {
 		return ErrInvalidInput
 	}
+	// Submission completion cannot erase stronger evidence already received.
+	if e.snapshot.Status == actions.ActionStatus_ACTION_STATUS_ACKNOWLEDGED || e.snapshot.Status == actions.ActionStatus_ACTION_STATUS_CONFIRMED {
+		return nil
+	}
 	if terminalAction(e.snapshot.Status) {
 		return ErrActionTerminal
 	}
