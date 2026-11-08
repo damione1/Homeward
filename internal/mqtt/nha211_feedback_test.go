@@ -39,7 +39,9 @@ func TestNHA211MQTTUncorrelatedSendEndsDurablyWithoutBlockingNextIntention(t *te
 			t.Error(err)
 		}
 	}()
-	peer := r.broker.Connect(t, testbroker.ProducerUser, testbroker.ProducerPassword, "nha211-state-peer", true, 0, nil)
+	// This public test peer identifier is independent of the broker's fixture credentials.
+	const statePeerClientID = "nha211-state-peer"
+	peer := r.broker.Connect(t, testbroker.ProducerUser, testbroker.ProducerPassword, statePeerClientID, true, 0, nil)
 	on := true
 	request := r.request("nha211-mqtt-first", &actions.SetLight{On: &on})
 	for i := 0; i < 2; i++ {
