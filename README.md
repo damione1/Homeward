@@ -115,29 +115,3 @@ server-only mode used for separately coordinated Android qualification.
 
 Physical phone qualification and the matching kit revisions are recorded in
 [SMARTPHONE-REVIEW.md](docs/SMARTPHONE-REVIEW.md).
-
-### MQTT command feedback
-
-MQTT discovery commands use a single non-retained QoS 0 publication. By default,
-a successful write completes as `SENT_UNVERIFIED`: transport submission is known,
-but device execution is not. Subsequent live states remain independent observations.
-There is no offline command queue or automatic replay after an uncertain write.
-
-For a peer that explicitly implements MQTT 5 response correlation, its native MQTT
-configuration may declare the exact configured source:
-
-```yaml
-command_feedback:
-  - source_device: synthetic-controller
-    source_entity: synthetic-relay
-    mode: mqtt5_correlated_state
-```
-
-Only these peers receive `ResponseTopic` and `CorrelationData`. The response topic
-must be the component's authorized state topic. A fresh compatible state carrying
-the exact current correlation may confirm that command; missing, retained, stale
-or foreign correlations cannot. Omission selects dispatch-only completion. Unknown
-modes, duplicate source entries and feedback settings in passive mode are rejected.
-Broker acknowledgements are never device acknowledgements. Changing the policy
-uses the same configuration revision and supervised session boundary as other
-native MQTT settings.
