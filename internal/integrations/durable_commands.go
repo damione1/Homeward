@@ -715,7 +715,11 @@ func (s *DurableCommandService) dispatchContinuing(ctx context.Context, actor do
 		}
 		return nil, ErrDurableLedgerUnavailable
 	}
-	response, dispatchErr := s.router.dispatchOnce(withExpectedAuthorizationTarget(ctx, target), actor, wire, preparedRoute)
+	dispatchCtx := withExpectedAuthorizationTarget(ctx, target)
+	if metadata != nil {
+		dispatchCtx = withRouteQueue(dispatchCtx)
+	}
+	response, dispatchErr := s.router.dispatchOnce(dispatchCtx, actor, wire, preparedRoute)
 	if response == nil {
 		response = commandFailure(actions.ErrorCode_ERROR_CODE_UNSPECIFIED, "command")
 		response.CommandId = wire.CommandId

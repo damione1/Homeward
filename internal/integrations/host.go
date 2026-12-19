@@ -444,6 +444,7 @@ type Manager struct {
 	retirementExhausted             bool
 	commandOwners                   map[commandOwnerSlot]domain.EntityID
 	inflight                        map[commandEndpointSlot]bool
+	routeReleased                   chan struct{}
 	volatile                        *volatileCommandLedger
 	unprotectedCommandDispatch      bool
 	commandPolicies                 map[domain.CommandID]commandPolicyClaim

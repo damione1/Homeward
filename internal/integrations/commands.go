@@ -340,6 +340,7 @@ func (r *CommandRouter) dispatchOnce(ctx context.Context, actor domain.ActorID, 
 	if preparedRoute != nil && !preparedRoute.matches(r, actor, request) {
 		return nil, ErrInvalidInput
 	}
+	queued := routeQueued(ctx)
 	wire := proto.Clone(request).(*actions.CommandRequest)
 	var authorizationTarget authorization.CommandTarget
 	var permit *authorization.Permit
@@ -429,10 +430,15 @@ func (r *CommandRouter) dispatchOnce(ctx context.Context, actor domain.ActorID, 
 		}
 		r.host.mu.Lock()
 		delete(r.host.inflight, leased)
+		if r.host.routeReleased != nil {
+			close(r.host.routeReleased)
+			r.host.routeReleased = nil
+		}
 		r.host.mu.Unlock()
 	}()
 	var rejected *actions.ContractError
 	var routeFailure error
+	var released chan struct{}
 	admitRoute := func() error {
 		return r.generation.WithCurrent(ctx, func(revision uint64) error {
 			if revision == 0 {
@@ -476,6 +482,10 @@ func (r *CommandRouter) dispatchOnce(ctx context.Context, actor domain.ActorID, 
 				slot := commandOwnerSlot{binding.device, description.SchemaId, description.Endpoint}
 				endpointSlot := commandEndpointSlot{binding.device, description.Endpoint}
 				if h.inflight[endpointSlot] {
+					if h.routeReleased == nil {
+						h.routeReleased = make(chan struct{})
+					}
+					released = h.routeReleased
 					return ErrCommandRouteBusy
 				}
 				selected := h.commandOwners[slot]
@@ -562,10 +572,16 @@ func (r *CommandRouter) dispatchOnce(ctx context.Context, actor domain.ActorID, 
 			return nil
 		})
 	}
-	if internal != nil {
-		err = admitRoute()
-	} else {
-		err = withCurrentPermission(permit, admitRoute)
+	for {
+		rejected, routeFailure, released = nil, nil, nil
+		if internal != nil {
+			err = admitRoute()
+		} else {
+			err = withCurrentPermission(permit, admitRoute)
+		}
+		if err != nil || !queued || released == nil || !errors.Is(routeFailure, ErrCommandRouteBusy) || !r.awaitRouteRelease(ctx, released, wire.ExpiresAt.AsTime()) {
+			break
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -647,9 +663,7 @@ func (r *CommandRouter) dispatchOnce(ctx context.Context, actor domain.ActorID, 
 		// of a physical effect. Keep the live progression indeterminate.
 		return &actions.CommandResponse{CommandId: wire.CommandId, Status: actions.ActionStatus_ACTION_STATUS_INDETERMINATE}, dispatchErr
 	}
-	r.host.actions.mu.Lock()
-	status := admitted.progress.snapshot.Status
-	r.host.actions.mu.Unlock()
+	status := r.host.actions.awaitAcknowledgement(admitted.progress)
 	if status == actions.ActionStatus_ACTION_STATUS_SENT_UNVERIFIED {
 		return &actions.CommandResponse{CommandId: wire.CommandId, Status: status}, nil
 	}
@@ -670,3 +684,37 @@ func dispatchManaged(group *taskGroup, driver CommandDriver, ctx context.Context
 }
 
 var errCommandExpired = errors.New("command deadline passed during admission")
+
+type routeQueueKey struct{}
+
+// withRouteQueue lets an already accepted public command wait for its
+// endpoint while another dispatch holds it, instead of failing as busy. The
+// wait happens before the driver is entered, so retrying admission never
+// resends. Several waiters are not ordered among themselves.
+func withRouteQueue(ctx context.Context) context.Context {
+	return context.WithValue(ctx, routeQueueKey{}, true)
+}
+
+func routeQueued(ctx context.Context) bool {
+	queued, _ := ctx.Value(routeQueueKey{}).(bool)
+	return queued
+}
+
+// awaitRouteRelease reports whether an endpoint lease was released before the
+// command deadline or cancellation.
+func (r *CommandRouter) awaitRouteRelease(ctx context.Context, released <-chan struct{}, expires time.Time) bool {
+	remaining := expires.Sub(r.clock.Now())
+	if remaining <= 0 {
+		return false
+	}
+	timer := time.NewTimer(remaining)
+	defer timer.Stop()
+	select {
+	case <-released:
+		return true
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return false
+	}
+}

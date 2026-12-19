@@ -347,6 +347,8 @@ type actionEntry struct {
 	correlation      domain.CorrelationID
 	point            ActionPoint
 	deadline         time.Duration
+	ackDeadline      time.Duration
+	rearm            chan struct{}
 	entered          bool
 	cancelDispatch   context.CancelFunc
 	predicate        actionPredicate
@@ -362,10 +364,54 @@ type actionTracker struct {
 	byCorrelation map[domain.CorrelationID]*actionEntry
 	retained      int
 	subCount      int
+	ackWindow     time.Duration
 }
 
 func newActionTracker(clock ActionClock) *actionTracker {
-	return &actionTracker{clock: clock, entries: make(map[domain.CommandID]*actionEntry), byCorrelation: make(map[domain.CorrelationID]*actionEntry)}
+	return &actionTracker{clock: clock, entries: make(map[domain.CommandID]*actionEntry), byCorrelation: make(map[domain.CorrelationID]*actionEntry), ackWindow: defaultAcknowledgementWindow.duration}
+}
+
+// AcknowledgementWindow bounds how long a command whose driver returned
+// without any acknowledgement, protocol proof or terminal submission stays
+// DISPATCHED. When it elapses the command becomes INDETERMINATE: the effect is
+// unknown, never failed and never confirmed. It is armed only once Dispatch
+// returns, so a driver that acknowledges from inside a slow call is unaffected.
+type AcknowledgementWindow struct{ duration time.Duration }
+
+const (
+	minAcknowledgementWindow = 100 * time.Millisecond
+	maxAcknowledgementWindow = 30 * time.Second
+)
+
+var defaultAcknowledgementWindow = AcknowledgementWindow{duration: 5 * time.Second}
+
+func NewAcknowledgementWindow(duration time.Duration) (AcknowledgementWindow, error) {
+	if duration < minAcknowledgementWindow || duration > maxAcknowledgementWindow {
+		return AcknowledgementWindow{}, ErrInvalidInput
+	}
+	return AcknowledgementWindow{duration: duration}, nil
+}
+
+// SetAcknowledgementWindow is a trusted composition/test seam, usable before any lease.
+func (h *Manager) SetAcknowledgementWindow(window AcknowledgementWindow) error {
+	if h == nil || h.actions == nil || window.duration == 0 {
+		return ErrInvalidInput
+	}
+	h.actions.mu.Lock()
+	defer h.actions.mu.Unlock()
+	if len(h.actions.entries) != 0 {
+		return ErrInvalidInput
+	}
+	h.actions.ackWindow = window.duration
+	return nil
+}
+
+// due is the instant at which the entry expires. Called with tracker lock held.
+func (e *actionEntry) due() time.Duration {
+	if e.ackDeadline > 0 && e.snapshot.Status == actions.ActionStatus_ACTION_STATUS_DISPATCHED {
+		return min(e.deadline, e.ackDeadline)
+	}
+	return e.deadline
 }
 
 // SetActionClock is a trusted test/composition seam, usable before any lease.
@@ -430,7 +476,7 @@ func (t *actionTracker) acceptTarget(id domain.CommandID, entity domain.EntityID
 	if len(t.entries) >= maxVolatileEntries || cost > 128<<20-t.retained {
 		return nil, ErrActionProgressFull
 	}
-	entry := &actionEntry{snapshot: ActionSnapshot{Command: id, Status: actions.ActionStatus_ACTION_STATUS_ACCEPTED, Sequence: 1, ConfigRevision: request.ConfigRevision}, entity: entity, instance: binding.instance, session: binding.session, endpoint: request.Endpoint, schema: request.CapabilitySchemaId, correlation: correlation, point: point, deadline: t.clock.MonoNow() + remaining, predicate: predicateForTarget(request, target, tolerances), light: target.profile, subs: make(map[*ActionSubscription]struct{})}
+	entry := &actionEntry{snapshot: ActionSnapshot{Command: id, Status: actions.ActionStatus_ACTION_STATUS_ACCEPTED, Sequence: 1, ConfigRevision: request.ConfigRevision}, entity: entity, instance: binding.instance, session: binding.session, endpoint: request.Endpoint, schema: request.CapabilitySchemaId, correlation: correlation, point: point, deadline: t.clock.MonoNow() + remaining, rearm: make(chan struct{}), predicate: predicateForTarget(request, target, tolerances), light: target.profile, subs: make(map[*ActionSubscription]struct{})}
 	t.entries[id] = entry
 	t.byCorrelation[correlation] = entry
 	t.retained += cost
@@ -472,7 +518,7 @@ func (t *actionTracker) advance(e *actionEntry, status actions.ActionStatus) {
 }
 
 func (t *actionTracker) expire(e *actionEntry) {
-	if !terminalAction(e.snapshot.Status) && t.clock.MonoNow() >= e.deadline {
+	if !terminalAction(e.snapshot.Status) && t.clock.MonoNow() >= e.due() {
 		if e.entered {
 			t.advance(e, actions.ActionStatus_ACTION_STATUS_INDETERMINATE)
 		} else {
@@ -532,6 +578,21 @@ func (t *actionTracker) acknowledge(e *actionEntry) error {
 		t.advance(e, actions.ActionStatus_ACTION_STATUS_ACKNOWLEDGED)
 	}
 	return nil
+}
+
+// awaitAcknowledgement arms the acknowledgement window once the driver has
+// returned and returns the current status. Waiting subscribers are woken so
+// they rearm their timer on the nearer instant.
+func (t *actionTracker) awaitAcknowledgement(e *actionEntry) actions.ActionStatus {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.expire(e)
+	if e.snapshot.Status == actions.ActionStatus_ACTION_STATUS_DISPATCHED && e.ackDeadline == 0 {
+		e.ackDeadline = t.clock.MonoNow() + t.ackWindow
+		close(e.rearm)
+		e.rearm = make(chan struct{})
+	}
+	return e.snapshot.Status
 }
 
 // sent terminates dispatch-only work without inventing a device acknowledgement.
@@ -708,7 +769,8 @@ func (s *ActionSubscription) Next(ctx context.Context) (ActionSnapshot, error) {
 		t.mu.Lock()
 		err := s.err
 		terminal := terminalAction(s.entry.snapshot.Status)
-		remaining := s.entry.deadline - t.clock.MonoNow()
+		remaining := s.entry.due() - t.clock.MonoNow()
+		rearm := s.entry.rearm
 		t.mu.Unlock()
 		if err != nil {
 			return ActionSnapshot{}, err
@@ -731,6 +793,7 @@ func (s *ActionSubscription) Next(ctx context.Context) (ActionSnapshot, error) {
 		case snapshot = <-s.updates:
 			delivered = true
 		case <-s.closed:
+		case <-rearm:
 		case <-timeout:
 		case <-ctx.Done():
 			if timer != nil {
