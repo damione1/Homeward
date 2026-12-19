@@ -217,9 +217,9 @@ CREATE TRIGGER nha201_reject_ack BEFORE UPDATE ON public.command_intents FOR EAC
 		}
 		time.Sleep(time.Millisecond)
 	}
-	// A non-matching observation of the slot is not evidence for the public
-	// operation. Only the native owner may append evidence.
-	fixture.publish(t, 0, false)
+	// Equal observed power without a command's qualified native causality cannot
+	// confirm the public operation. Only the native owner may append evidence.
+	fixture.publish(t, 0, true)
 	nha025Status(t, fixture.host, id, actions.ActionStatus_ACTION_STATUS_ACKNOWLEDGED)
 	select {
 	case <-complete:

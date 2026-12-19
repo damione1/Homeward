@@ -354,28 +354,18 @@ type actionEntry struct {
 	subs             map[*ActionSubscription]struct{}
 }
 
-// actionRoute is the exact observed slot a command targets. Every fresh
-// observation of that slot admitted after the command entered its driver is
-// evidence for the command, whether or not the driver echoed the correlation.
-type actionRoute struct {
-	entity           domain.EntityID
-	instance         domain.IntegrationInstanceID
-	session          string
-	endpoint, schema string
-}
 type actionTracker struct {
 	observation   *observability.Cells
 	mu            sync.Mutex
 	clock         ActionClock
 	entries       map[domain.CommandID]*actionEntry
 	byCorrelation map[domain.CorrelationID]*actionEntry
-	byRoute       map[actionRoute][]*actionEntry
 	retained      int
 	subCount      int
 }
 
 func newActionTracker(clock ActionClock) *actionTracker {
-	return &actionTracker{clock: clock, entries: make(map[domain.CommandID]*actionEntry), byCorrelation: make(map[domain.CorrelationID]*actionEntry), byRoute: make(map[actionRoute][]*actionEntry)}
+	return &actionTracker{clock: clock, entries: make(map[domain.CommandID]*actionEntry), byCorrelation: make(map[domain.CorrelationID]*actionEntry)}
 }
 
 // SetActionClock is a trusted test/composition seam, usable before any lease.
@@ -443,8 +433,6 @@ func (t *actionTracker) acceptTarget(id domain.CommandID, entity domain.EntityID
 	entry := &actionEntry{snapshot: ActionSnapshot{Command: id, Status: actions.ActionStatus_ACTION_STATUS_ACCEPTED, Sequence: 1, ConfigRevision: request.ConfigRevision}, entity: entity, instance: binding.instance, session: binding.session, endpoint: request.Endpoint, schema: request.CapabilitySchemaId, correlation: correlation, point: point, deadline: t.clock.MonoNow() + remaining, predicate: predicateForTarget(request, target, tolerances), light: target.profile, subs: make(map[*ActionSubscription]struct{})}
 	t.entries[id] = entry
 	t.byCorrelation[correlation] = entry
-	route := actionRoute{entity: entity, instance: binding.instance, session: binding.session, endpoint: request.Endpoint, schema: request.CapabilitySchemaId}
-	t.byRoute[route] = append(t.byRoute[route], entry)
 	t.retained += cost
 	return entry, nil
 }
@@ -582,17 +570,18 @@ func (t *actionTracker) protocol(e *actionEntry) error {
 	return nil
 }
 
-// observe confirms every entered, non-terminal command on the observed slot
-// whose predicate the fresh critical value satisfies. The sequencer point
-// orders the observation strictly after the command's route admission, so a
-// read taken before the command cannot confirm it. A correlated echo is not
-// required: drivers that never echo the correlation, or whose single echo is
-// read mid-transition, are confirmed by the next matching observation.
+// observe confirms only the command whose correlation the observation echoes.
+// The fresh critical value must satisfy every requested field, and the
+// sequencer point must order the observation after the command entered its
+// driver. An uncorrelated, foreign, stale, partial or incompatible observation
+// never confirms: a driver that only promises an acknowledgement ends
+// ACKNOWLEDGED_UNVERIFIED when its confirmation window elapses.
 func (t *actionTracker) observe(binding Binding, endpoint, schema string, currentLight *lightEncodingSnapshot, receipt ActionReceipt) {
 	if !receipt.valid || endpoint == "" || schema == "" || receipt.instance != binding.instance {
 		return
 	}
-	if _, _, err := receipt.causality.Components(); err != nil {
+	_, correlation, err := receipt.causality.Components()
+	if err != nil || correlation == nil {
 		return
 	}
 	stateEntity, _, _, _, _, stateErr := receipt.state.Components()
@@ -609,17 +598,15 @@ func (t *actionTracker) observe(binding Binding, endpoint, schema string, curren
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	route := actionRoute{entity: binding.entity, instance: binding.instance, session: binding.session, endpoint: endpoint, schema: schema}
-	for _, e := range t.byRoute[route] {
-		if !e.entered || terminalAction(e.snapshot.Status) || schema == contracts.LightSchema && e.light != currentLight || e.point.sequence >= receipt.point.sequence || e.point.revision >= receipt.point.revision || e.point.tick > receipt.point.tick {
-			continue
-		}
-		if !e.predicate.matches(value, e.schema) {
-			continue
-		}
-		t.expire(e)
-		t.advance(e, actions.ActionStatus_ACTION_STATUS_CONFIRMED)
+	e := t.byCorrelation[*correlation]
+	if e == nil || !e.entered || terminalAction(e.snapshot.Status) || e.entity != binding.entity || e.instance != binding.instance || e.session != binding.session || e.endpoint != endpoint || e.schema != schema || schema == contracts.LightSchema && e.light != currentLight || e.point.sequence >= receipt.point.sequence || e.point.revision >= receipt.point.revision || e.point.tick > receipt.point.tick {
+		return
 	}
+	if !e.predicate.matches(value, e.schema) {
+		return
+	}
+	t.expire(e)
+	t.advance(e, actions.ActionStatus_ACTION_STATUS_CONFIRMED)
 }
 
 func (h *Manager) ActionStatus(id domain.CommandID) (ActionSnapshot, error) {
